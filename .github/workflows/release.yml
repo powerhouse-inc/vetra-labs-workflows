@@ -1,0 +1,339 @@
+# Releases a version of a Powerhouse project to the Vetra Labs install it is
+# connected to. Projects call it; `ph init` writes the caller
+# (.github/workflows/vetra-labs-release.yml). See the README.
+#
+#   plan        decides what runs, and writes why to the run summary
+#   image       pushes <project>/cli:<version> to the install's Harbor, where
+#               Labs runs the project's environments from
+#   installers  builds the desktop host on Windows, macOS and Linux (Tauri
+#               builds only for the system it runs on) and attaches the
+#               installers to the version in Labs, which offers them for
+#               download and as updates
+#
+# Nothing runs without labs-url (the caller's VETRA_LABS_URL). The version must
+# have a tag v<version> whose package.json names it, and must be in the
+# install's package registry (ph publish). Labs serves a release's run only
+# (workflow_dispatch or push on a release branch), in exchange for GitHub's
+# identity token: the caller grants id-token: write.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to release, e.g. 1.0.0 (its tag v<version> must exist)
+        type: string
+        required: true
+      labs-url:
+        description: The Vetra Labs install (https://<domain>); empty, nothing runs
+        type: string
+        default: ""
+      pnpm-version:
+        description: The pnpm to use when package.json names none (packageManager)
+        type: string
+        default: ""
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        description: The desktop app's update key; needed when hosts/desktop/app.json has updates
+        required: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      connected: ${{ steps.plan.outputs.connected }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      package_manager: ${{ steps.plan.outputs.package_manager }}
+      pnpm_version: ${{ steps.plan.outputs.pnpm_version }}
+      shared_repository: ${{ steps.own.outputs.repository }}
+      shared_sha: ${{ steps.own.outputs.sha }}
+    steps:
+      # Which commit of this repository is running: the caller named a tag
+      # (@v1, @v1.0.3), and every job checks out that commit, so a caller
+      # pinned at an older tag runs that tag's scripts. GitHub's identity token
+      # names the called workflow (job_workflow_ref, job_workflow_sha). Read
+      # here, in the workflow itself: a script can't be checked out before
+      # its commit is known.
+      - name: This workflow's commit
+        id: own
+        shell: bash
+        run: |
+          token=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vetra-labs-workflows" | jq -r .value)
+          echo "::add-mask::$token"
+          payload=$(cut -d. -f2 <<<"$token" | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+          claims=$(jq -rn --arg p "$payload" '$p | @base64d')
+          ref=$(jq -r '.job_workflow_ref // empty' <<<"$claims")
+          sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
+          if [ -z "$ref" ] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub's identity token names no called workflow: call this workflow with 'uses:' and grant id-token: write."
+            exit 1
+          fi
+          echo "repository=${ref%%/.github/*}" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release workflow: \`${ref}\` at \`${sha}\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.own.outputs.repository }}
+          ref: ${{ steps.own.outputs.sha }}
+          path: shared
+
+      # The branch the run is on, for its remote: the tag is asked for before
+      # anything is checked out of it.
+      - uses: actions/checkout@v4
+        with:
+          path: project
+
+      - name: Version
+        if: inputs.labs-url != ''
+        shell: bash
+        working-directory: project
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a version (e.g. 1.0.0)."
+            exit 1
+          fi
+          if ! tag=$(git ls-remote --tags origin "refs/tags/v$VERSION"); then
+            echo "::error::The repository's tags could not be read; run it again."
+            exit 1
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error::Tag v$VERSION does not exist: tag the commit to release."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: inputs.labs-url != ''
+        with:
+          ref: v${{ inputs.version }}
+          path: project
+
+      # Labs never replaces an installer or image tag it holds: a tag whose
+      # package.json says another version would release under the wrong name.
+      - name: The tag's version
+        if: inputs.labs-url != ''
+        shell: bash
+        working-directory: project
+        run: bash ../shared/scripts/check-tag-version.sh "${{ inputs.version }}"
+
+      - name: Plan
+        id: plan
+        shell: bash
+        env:
+          LABS_URL: ${{ inputs.labs-url }}
+          PNPM_VERSION: ${{ inputs.pnpm-version }}
+        run: |
+          out=$(bash shared/scripts/plan.sh project)
+          echo "$out"
+          grep -E '^(connected|desktop|package_manager|pnpm_version)=' <<<"$out" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.connected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    env:
+      VERSION: ${{ inputs.version }}
+      VETRA_LABS_URL: ${{ inputs.labs-url }}
+      PACKAGE_MANAGER: ${{ needs.plan.outputs.package_manager }}
+      PNPM_VERSION: ${{ needs.plan.outputs.pnpm_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.shared_repository }}
+          ref: ${{ needs.plan.outputs.shared_sha }}
+          path: shared
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+          path: project
+
+      - uses: pnpm/action-setup@v4
+        if: env.PACKAGE_MANAGER == 'pnpm' && env.PNPM_VERSION != ''
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: pnpm/action-setup@v4
+        if: env.PACKAGE_MANAGER == 'pnpm' && env.PNPM_VERSION == ''
+        with:
+          package_json_file: project/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: ${{ env.PACKAGE_MANAGER }}
+          cache-dependency-path: ${{ env.PACKAGE_MANAGER == 'pnpm' && 'project/pnpm-lock.yaml' || 'project/package-lock.json' }}
+
+      # Connect's build peaks near 4.5 GB of memory, which a standard runner
+      # has and a Docker build on it does not: the image copies what this
+      # builds.
+      - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          if [ "$PACKAGE_MANAGER" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci; fi
+          NODE_ENV=production node_modules/.bin/ph-cli run cli build
+
+      - name: Push credential from Labs
+        id: harbor
+        run: |
+          audience=$(jq -rn --arg a "$VETRA_LABS_URL" '$a|@uri')
+          token=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -r .value)
+          echo "::add-mask::$token"
+          # A refusal's body is Labs' { error } and holds no credential: show its words.
+          if ! answer=$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $token" \
+            -H "content-type: application/json" -d '{}' "$VETRA_LABS_URL/api/vetra-labs/ci/harbor-credential"); then
+            echo "::error::Labs gave no push credential: $(jq -r '.error // empty' <<<"$answer" 2>/dev/null || true)"
+            exit 1
+          fi
+          password=$(jq -r .password <<<"$answer")
+          echo "::add-mask::$password"
+          {
+            echo "registry=$(jq -r .registry <<<"$answer")"
+            echo "repository=$(jq -r .repository <<<"$answer")"
+            echo "username=$(jq -r .username <<<"$answer")"
+            echo "password=$password"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.harbor.outputs.registry }}
+          username: ${{ steps.harbor.outputs.username }}
+          password: ${{ steps.harbor.outputs.password }}
+
+      # A project's own hosts/cli/Dockerfile wins; otherwise the recipe here,
+      # with its own ignore file.
+      - name: Build and push cli:${{ inputs.version }}
+        env:
+          REPOSITORY: ${{ steps.harbor.outputs.repository }}
+        run: |
+          image="$REPOSITORY/cli:$VERSION"
+          if [ -f hosts/cli/Dockerfile ]; then
+            echo "The project's own hosts/cli/Dockerfile."
+            docker build -f hosts/cli/Dockerfile -t "$image" .
+          else
+            docker build -f ../shared/image/cli.Dockerfile --build-context shared=../shared/image \
+              --build-arg PACKAGE_MANAGER="$PACKAGE_MANAGER" --build-arg PNPM_VERSION="$PNPM_VERSION" \
+              -t "$image" .
+          fi
+          docker push "$image"
+          echo "Image: \`$image\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # One job per system. Each attaches its own files, so a system whose build
+  # fails costs only its own users the version. Re-run failed jobs only: a job
+  # that attached its files fails on a rerun, as a rebuild never has the same
+  # bytes and Labs never replaces a file.
+  installers:
+    needs: plan
+    if: needs.plan.outputs.connected == 'true' && needs.plan.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest is Apple Silicon: the app carries the runner's own Node
+        # binary, so an Intel Mac would need a runner of its own.
+        runner: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    # Measured with a cold cache: 11 to 23 minutes a system, most of it
+    # compiling the shell.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    env:
+      VERSION: ${{ inputs.version }}
+      VETRA_LABS_URL: ${{ inputs.labs-url }}
+      PACKAGE_MANAGER: ${{ needs.plan.outputs.package_manager }}
+      PNPM_VERSION: ${{ needs.plan.outputs.pnpm_version }}
+      # Where the desktop runner's Tauri build leaves the installers.
+      BUNDLES: hosts/desktop/tauri-shell/target/release/bundle
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.shared_repository }}
+          ref: ${{ needs.plan.outputs.shared_sha }}
+          path: shared
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+          path: project
+
+      - uses: pnpm/action-setup@v4
+        if: env.PACKAGE_MANAGER == 'pnpm' && env.PNPM_VERSION != ''
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: pnpm/action-setup@v4
+        if: env.PACKAGE_MANAGER == 'pnpm' && env.PNPM_VERSION == ''
+        with:
+          package_json_file: project/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: ${{ env.PACKAGE_MANAGER }}
+          cache-dependency-path: ${{ env.PACKAGE_MANAGER == 'pnpm' && 'project/pnpm-lock.yaml' || 'project/package-lock.json' }}
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tauri's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      # Without the update key in the environment: every dependency's install
+      # script runs here. The desktop runner needs a Tauri CLI, which
+      # `ph generate desktop-shell` does not add: this run's copy gets one.
+      - name: Dependencies
+        run: |
+          if [ "$PACKAGE_MANAGER" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci; fi
+          if [ ! -f node_modules/@tauri-apps/cli/package.json ]; then
+            echo "The project has no @tauri-apps/cli: adding it to this run's copy."
+            if [ "$PACKAGE_MANAGER" = pnpm ]; then pnpm add -D "@tauri-apps/cli@^2"; else npm install --no-save "@tauri-apps/cli@^2"; fi
+          fi
+
+      - name: Build the desktop host
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          # Fold the staged stack into a couple of thousand files: unfolded,
+          # makensis cannot open paths past Windows' 260 characters and
+          # linuxdeploy fails on other platforms' prebuilt binaries.
+          PH_DESKTOP_BUNDLE_BACKEND: "1"
+          # The updater's key: the build signs each file the updater installs
+          # and writes its signature beside it, as <file>.sig.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::No TAURI_SIGNING_PRIVATE_KEY from the calling workflow: Labs refuses installers without the updater's signature."
+            exit 1
+          fi
+          NODE_ENV=production node_modules/.bin/ph-cli run desktop build
+
+      # The crates the shell compiled with. When the lock is new or changed,
+      # the run carries it as an artifact to commit.
+      - name: The shell's Cargo.lock
+        id: lock
+        run: |
+          out=$(bash ../shared/scripts/shell-lock-changed.sh)
+          echo "$out"
+          grep '^changed=' <<<"$out" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.lock.outputs.changed == 'true'
+        with:
+          name: cargo-lock-${{ runner.os }}
+          path: project/hosts/desktop/tauri-shell/Cargo.lock
+
+      - name: Describe the installers
+        run: bash ../shared/scripts/describe-installers.sh "$BUNDLES" "$VERSION" out
+
+      # See the script: Labs answers an upload per file it does not hold yet,
+      # and records them on commit.
+      - name: Attach the installers in Labs
+        run: bash ../shared/scripts/attach-installers.sh
