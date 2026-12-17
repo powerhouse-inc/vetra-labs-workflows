@@ -74,7 +74,7 @@ jobs:
           echo "repository=${ref%%/.github/*}" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.own.outputs.repository }}
           ref: ${{ steps.own.outputs.sha }}
@@ -93,7 +93,7 @@ jobs:
 
       # The branch the run is on, for its remote: the tag is asked for before
       # anything is checked out of it.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: project
 
@@ -117,7 +117,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.labs-url != ''
         with:
           ref: v${{ inputs.version }}
@@ -157,12 +157,12 @@ jobs:
       PACKAGE_MANAGER: ${{ needs.plan.outputs.package_manager }}
       PNPM_VERSION: ${{ needs.plan.outputs.pnpm_version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.shared_repository }}
           ref: ${{ needs.plan.outputs.shared_sha }}
           path: shared
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ inputs.version }}
           path: project
@@ -266,12 +266,12 @@ jobs:
       # Where the desktop runner's Tauri build leaves the installers.
       BUNDLES: hosts/desktop/tauri-shell/target/release/bundle
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.shared_repository }}
           ref: ${{ needs.plan.outputs.shared_sha }}
           path: shared
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ inputs.version }}
           path: project
