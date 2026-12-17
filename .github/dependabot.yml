@@ -1,0 +1,8 @@
+# The workflows pin every action to a commit; Dependabot proposes the updates
+# as pull requests, which take a code owner's review like any other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
