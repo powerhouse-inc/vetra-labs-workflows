@@ -84,5 +84,13 @@ project '{"name":"app"}' package-lock.json; desktop "$UPDATES"; plan
 [ "$code" -eq 1 ] || fail "no ph-cli exits $code"; grep -q 'ph-cli' "$work/out" || fail "no ph-cli: $(cat "$work/out")"
 rm -rf "$work"
 
+# 5. A refusal reaches the job log: the workflow captures stdout for
+#    $GITHUB_OUTPUT, so the ::error:: line must be on stderr.
+project "$PKG" yarn.lock
+(LABS_URL=https://labs.example GITHUB_STEP_SUMMARY="$work/summary" bash "$script" "$work/p" > "$work/stdout" 2> "$work/stderr")
+grep -q '::error::.*yarn.lock' "$work/stderr" || fail "the refusal is not on stderr: $(cat "$work/stderr")"
+if grep -q '::error::' "$work/stdout"; then fail "the refusal went to stdout, which the workflow captures"; fi
+rm -rf "$work"
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "plan: all tests pass"

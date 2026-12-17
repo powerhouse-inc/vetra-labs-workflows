@@ -27,7 +27,7 @@ summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 PH_CLI_FLOOR=6.4.0-next.16
 
 note() { echo "$1" >> "$summary"; }
-refuse() { echo "::error::$1"; note "**Refused:** $1"; exit 1; }
+refuse() { echo "::error::$1" >&2; note "**Refused:** $1"; exit 1; }
 pkg() { jq -r "$1" "$dir/package.json" | tr -d '\r'; }
 
 if [ -z "${LABS_URL:-}" ]; then

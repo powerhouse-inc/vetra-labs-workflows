@@ -73,9 +73,15 @@ referenced: a caller pinned at `@v1.0.0` runs `v1.0.0`'s scripts.
 ## Trust
 
 Whoever can change what `v1` points to runs code in every connected project's
-release, with that project's identity for Labs and its update key. So `main`
-takes changes by pull request with a code owner's review, release tags can't
-be changed or deleted, and `v1` moves only to a release tag.
+release, with that project's identity for Labs and its update key. So:
+
+- `main` takes changes by pull request with a code owner's review (CODEOWNERS);
+- release tags (`v*.*.*`) are created only by the repository's admins and can't
+  be changed or deleted by anyone;
+- `v1` … `v9` are created, moved and deleted only by the repository's admins,
+  and a major tag moves only to a release tag;
+- every action the workflows use from another repository is pinned to a
+  commit; Dependabot proposes updates as pull requests.
 
 ## Tests
 
