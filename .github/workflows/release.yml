@@ -47,7 +47,7 @@ jobs:
       package_manager: ${{ steps.plan.outputs.package_manager }}
       pnpm_version: ${{ steps.plan.outputs.pnpm_version }}
       shared_repository: ${{ steps.own.outputs.repository }}
-      shared_sha: ${{ steps.own.outputs.sha }}
+      shared_sha: ${{ steps.shared.outputs.sha }}
     steps:
       # Which commit of this repository is running: the caller named a tag
       # (@v1, @v1.0.3), and every job checks out that commit, so a caller
@@ -73,13 +73,23 @@ jobs:
           fi
           echo "repository=${ref%%/.github/*}" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Release workflow: \`${ref}\` at \`${sha}\`." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ steps.own.outputs.repository }}
           ref: ${{ steps.own.outputs.sha }}
           path: shared
+
+      # The commit the ref resolved to. The token names a tag's own object for
+      # a caller at a tag (@v1); the later jobs, and a re-run of failed jobs
+      # after v1 has moved on, check out this commit, which stays reachable.
+      - name: The shared commit
+        id: shared
+        shell: bash
+        run: |
+          sha=$(git -C shared rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release workflow: \`${{ steps.own.outputs.repository }}\` at \`$sha\`." >> "$GITHUB_STEP_SUMMARY"
 
       # The branch the run is on, for its remote: the tag is asked for before
       # anything is checked out of it.
