@@ -1,0 +1,19 @@
+# The context of cli.Dockerfile: the project folder, after the release workflow
+# built it on the runner. dist/ and .ph/connect-build come in (the image copies
+# them and builds nothing); the rest of .ph (keys, credentials, local stores)
+# does not.
+node_modules
+**/node_modules
+.ph/*
+!.ph/connect-build
+coverage
+*.tsbuildinfo
+hosts/desktop/tauri-shell
+
+# Local settings and secrets: a container takes them from its environment
+.env
+.env.*
+
+# Not part of the app
+.git
+backup-documents
